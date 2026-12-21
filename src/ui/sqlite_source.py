@@ -8,9 +8,11 @@ import yaml
 
 from ..store.store import Store
 from ..uplink import Dispatcher, NullUplink, Uplink
-from .data import SEND_FAILED, SEND_PENDING, SEND_SENT, DeviceStatus, ResultRow
+from .data import (SEND_EXCLUDED, SEND_FAILED, SEND_HOLD, SEND_PENDING, SEND_REVIEW, SEND_SENT, CodeMap,
+                   DeviceStatus, ResultRow)
 
-STATUS_KO = {"pending": SEND_PENDING, "sent": SEND_SENT, "failed": SEND_FAILED}
+STATUS_KO = {"pending": SEND_PENDING, "sent": SEND_SENT, "failed": SEND_FAILED,
+             "review": SEND_REVIEW, "hold": SEND_HOLD, "excluded": SEND_EXCLUDED}
 
 
 def _dt(s: str | None) -> datetime:
@@ -45,11 +47,15 @@ class SqliteSource:
         q = """SELECT r.id, r.device_id, r.specimen_id, r.patient_id,
                       COALESCE((SELECT p.name FROM patient p WHERE p.message_id=r.message_id
                                 AND p.patient_id=r.patient_id LIMIT 1), ''),
-                      r.test_code, r.value, r.unit, r.reference_range, r.flag, r.result_at, r.upload_status
+                      r.test_code, r.value, r.unit, r.reference_range, r.flag, r.result_at, r.upload_status,
+                      r.result_type, r.flags, r.converted_value, r.converted_unit, r.hospital_code, r.lot_no, r.qc_level
                FROM result r ORDER BY r.id DESC"""
         return [ResultRow(id=x[0], device_id=x[1], specimen_id=x[2], patient_id=x[3], patient_name=x[4],
                           test_code=x[5], value=x[6] or "", unit=x[7] or "", reference_range=x[8] or "",
-                          flag=x[9] or "N", result_at=_dt(x[10]), send_status=STATUS_KO.get(x[11], x[11]))
+                          flag=x[9] or "N", result_at=_dt(x[10]), send_status=STATUS_KO.get(x[11], x[11]),
+                          result_type=x[12] or "patient", flags=x[13] or "", converted_value=x[14] or "",
+                          converted_unit=x[15] or "", hospital_code=x[16] or "", lot_no=x[17] or "",
+                          qc_level=x[18] or "")
                 for x in self.store.db.execute(q)]
 
     def _device_cfgs(self) -> list[dict]:
@@ -74,6 +80,16 @@ class SqliteSource:
             out.append(DeviceStatus(d["id"], d.get("name", d["id"]), str(port), state, last,
                                     self._auto.get(d["id"], d.get("uplink_mode", "auto") == "auto")))
         return out
+
+    def approve(self, ids: list[int]) -> int:
+        return self.store.approve_results(ids) if ids else 0
+
+    def code_maps(self) -> list[CodeMap]:
+        q = "SELECT device_id, device_code, hospital_code, unit_factor, hospital_unit FROM test_code_map ORDER BY hospital_code IS NOT NULL, device_id, device_code"
+        return [CodeMap(a, b, c or "", 1.0 if f is None else f, u or "") for a, b, c, f, u in self.store.db.execute(q)]
+
+    def set_hospital_code(self, device_id, device_code, hospital_code, unit_factor, hospital_unit) -> None:
+        self.store.set_hospital_code(device_id, device_code, hospital_code, unit_factor, hospital_unit or None)
 
     # --- 전송 ---
     def set_auto_send(self, device_id: str, auto: bool) -> None:
