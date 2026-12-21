@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFileDialog, QHBoxL
                                QMainWindow, QMessageBox, QPushButton, QTableView, QTabWidget, QVBoxLayout, QWidget)
 
 from .auth import User
-from .data import SEND_PENDING, DataSource, ResultRow
+from .data import SEND_FAILED, SEND_PENDING, DataSource, ResultRow
 from .export import HEADERS, export_results
 
 STATE_COLOR = {"연결됨": "#27ae60", "끊김": "#c0392b", "대기": "#7f8c8d"}
@@ -46,10 +46,15 @@ class ResultsTab(QWidget):
         xl_btn = QPushButton("엑셀 내보내기")
         xl_btn.clicked.connect(self.export_excel)
         self.status = QLabel()
+        self.mode = QComboBox()
+        self.mode.addItems(["자동 전송", "수동 전송"])
+        self.mode.setCurrentIndex(0 if src.auto_send else 1)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
         top = QHBoxLayout()
-        for w in (QLabel("장비"), self.dev_filter, self.search, send_btn, xl_btn):
+        for w in (QLabel("장비"), self.dev_filter, self.search, QLabel("전송 방식"), self.mode, send_btn, xl_btn):
             top.addWidget(w)
         top.setStretch(2, 1)
+        self.setToolTip('자동: 수신 즉시 병원 EMR로 전송 / 수동: "선택 결과 전송"으로 직접 전송')
         lay = QVBoxLayout(self)
         lay.addLayout(top)
         lay.addWidget(self.table)
@@ -95,7 +100,17 @@ class ResultsTab(QWidget):
     def _update_status(self):
         v = self._visible()
         pend = sum(r.send_status == SEND_PENDING for r in v)
-        self.status.setText(f"표시 {len(v)}건 / 전송 대기 {pend}건")
+        fail = sum(r.send_status == SEND_FAILED for r in v)
+        mode = "자동" if self.src.auto_send else "수동"
+        self.status.setText(f"표시 {len(v)}건 / 전송 대기 {pend}건 / 전송 실패 {fail}건 (전송 방식: {mode})")
+
+    def _mode_changed(self, idx):
+        self.src.auto_send = idx == 0
+        self.refresh()
+
+    def refresh(self):
+        self.src.tick()
+        self.reload()
 
     def send_selected(self):
         ids = [self.proxy.index(i.row(), 0).data(Qt.ItemDataRole.UserRole)
@@ -103,7 +118,7 @@ class ResultsTab(QWidget):
         if not ids:
             QMessageBox.information(self, "결과 전송", "전송할 결과를 선택하세요.")
             return
-        self.src.send(ids)  # TODO: 병원 DB Uplink 계층 연결 (대상 미정)
+        self.src.send(ids)  # 실패 건 재전송 포함. TODO: 병원 DB Uplink 계층 연결 (대상 미정)
         self.reload()
 
     def export_excel(self):
@@ -148,4 +163,5 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.tabs)
         self.timer = QTimer(self)  # 장비 상태 주기 갱신
         self.timer.timeout.connect(self.devices_tab.reload)
+        self.timer.timeout.connect(self.results_tab.refresh)
         self.timer.start(5000)

@@ -39,12 +39,16 @@ class DataSource(Protocol):
     def results(self) -> list[ResultRow]: ...
     def devices(self) -> list[DeviceStatus]: ...
     def send(self, ids: list[int]) -> None: ...
+    auto_send: bool  # 기본 자동, 상황에 따라 수동
+    def tick(self) -> None: ...  # 새 결과 수신/자동 전송 처리
 
 
 class FakeDataSource:
     TESTS = [("GLU", "mg/dL", 70, 110), ("HGB", "g/dL", 12.0, 16.0), ("WBC", "10^3/uL", 4.0, 10.0),
              ("PLT", "10^3/uL", 150, 400), ("CRP", "mg/L", 0, 5)]
     NAMES = ["홍길동", "김민수", "이영희", "박지훈", "최서연", "정우성"]
+
+    auto_send = True
 
     def __init__(self, n: int = 60, seed: int = 1):
         rnd = random.Random(seed)
@@ -71,3 +75,8 @@ class FakeDataSource:
         for r in self._rows:
             if r.id in ids:
                 r.send_status = SEND_SENT
+
+    def tick(self):
+        """자동 모드면 전송 대기 건을 EMR로 보낸 것으로 처리 (실제 Uplink 연결 전 가짜 동작)."""
+        if self.auto_send:
+            self.send([r.id for r in self._rows if r.send_status == SEND_PENDING])

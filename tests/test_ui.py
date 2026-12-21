@@ -44,3 +44,18 @@ def test_window_filter_and_send():
     src.send([sid])
     tab.reload()
     assert tab.rows[sid].send_status == SEND_SENT
+
+
+def test_auto_and_manual_send():
+    from src.ui.data import SEND_PENDING
+    app = QApplication.instance() or QApplication([])
+    src = FakeDataSource(30)
+    win = MainWindow(authenticate("tech", "tech1234"), src)
+    tab = win.results_tab
+    tab.mode.setCurrentIndex(1)  # 수동
+    assert not src.auto_send
+    src._rows[0].send_status = SEND_PENDING
+    tab.refresh()
+    assert src._rows[0].send_status == SEND_PENDING
+    tab.mode.setCurrentIndex(0)  # 자동
+    assert all(r.send_status == SEND_SENT for r in src.results())
