@@ -7,4 +7,5 @@ devices:
     protocol: astm
     parser: astm_generic
     encoding: ascii
+    hold_flagged_results: false  # true: results with instrument warning flags wait for manual confirmation
     direction: receive_only   # receive_only / bidirectional
