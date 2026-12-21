@@ -1,6 +1,7 @@
 """ASTM E1381 (low level) framing and E1394 record helpers. Sans-IO: no sockets here."""
 from __future__ import annotations
 from dataclasses import dataclass, field
+from typing import ClassVar
 
 STX, ETX, EOT, ENQ, ACK, NAK, ETB, CR, LF = (bytes([b]) for b in (2, 3, 4, 5, 6, 0x15, 0x17, 13, 10))
 MAX_FRAME_TEXT = 240
@@ -46,6 +47,10 @@ class AstmReceiver:
     messages: list[bytes] = field(default_factory=list)  # raw record text (CR separated)
     errors: list[str] = field(default_factory=list)
     aborted: bool = False
+    reply_delay: ClassVar[float] = 0.0
+
+    def pending(self) -> bytes:
+        return bytes(self.text)
 
     def feed(self, data: bytes) -> bytes:
         out = bytearray()
