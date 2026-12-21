@@ -1,0 +1,9 @@
+# Simulator-first. Add real devices here as manuals arrive.
+devices:
+  - id: sim01
+    name: ASTM simulator
+    transport: {type: tcp_server, host: 127.0.0.1, port: 5000}
+    protocol: astm
+    parser: astm_generic
+    encoding: ascii
+    direction: receive_only   # receive_only / bidirectional

@@ -510,3 +510,14 @@ def astm_checksum(frame_body: bytes) -> str:
 - 개발 스레드는 `uplink/`에 전송 인터페이스와 임시 전송처만 만든다. EMR 관련 코드는 3단계 전까지 작성하지 않는다.
 - 양방향 오더(EMR에서 오더 가져오기)도 3단계로 미룬다. 1단계에서는 시뮬레이터용 임시 오더 데이터로 Query 응답 동작만 검증한다.
 - UI 스레드는 전송 상태(대기/전송완료/실패)와 수동 전송 버튼을 구현하되, 전송처가 무엇인지는 몰라도 되게 인터페이스만 본다.
+
+---
+
+## 12. 새 장비 추가 절차 (개발)
+
+1. 인터페이스 매뉴얼을 받으면 기획 스레드에서 2장 표를 채운다.
+2. 장비 PC에서 `python -m src.monitor serial COM3 9600` 으로 원본을 덤프해 설정이 맞는지 확인한다.
+3. 필요하면 `src/parser/<장비명>.py` 를 만들고 `@register("<장비명>")` 로 등록한다. 표준 ASTM이면 `astm_generic` 으로 충분하다.
+4. `config/devices.yaml` 에 장비를 추가한다 (`transport`, `parser`, `direction`).
+5. 캡처한 샘플을 `tests/samples/` 에 넣고 파서 테스트를 추가한다.
+6. 병원 EMR 연동(Uplink 구현)은 마지막 단계에서 한다.
