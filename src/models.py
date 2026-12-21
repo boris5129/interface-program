@@ -28,6 +28,13 @@ class Result:
     flag: str = ""
     result_at: str = ""
     upload_status: str = "pending"  # pending / sent / failed
+    result_type: str = "patient"  # patient / qc / calibration
+    flags: list[str] = field(default_factory=list)  # instrument warning flags
+    operator_id: str = ""
+    device_serial: str = ""
+    lot_no: str = ""
+    qc_level: str = ""
+    patient_matched: bool = True
 
 
 @dataclass

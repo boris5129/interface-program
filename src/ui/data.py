@@ -7,6 +7,8 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 SEND_PENDING, SEND_SENT, SEND_FAILED = "전송 대기", "전송 완료", "전송 실패"
+SEND_REVIEW, SEND_HOLD, SEND_EXCLUDED = "확인 대기", "매칭 대기", "전송 제외"  # 경고 플래그 / 환자 미매칭 / QC
+TYPE_KO = {"patient": "환자", "qc": "QC", "calibration": "보정"}
 
 
 @dataclass
@@ -24,6 +26,23 @@ class ResultRow:
     flag: str  # H / L / N
     result_at: datetime
     send_status: str = SEND_PENDING
+    result_type: str = "patient"  # patient / qc / calibration
+    flags: str = ""  # 장비 경고 플래그 (쉼표 구분)
+    converted_value: str = ""  # 병원 단위로 변환한 값 (매핑 전에는 빈 값)
+    converted_unit: str = ""
+    hospital_code: str = ""
+    lot_no: str = ""
+    qc_level: str = ""
+
+
+@dataclass
+class CodeMap:
+    """장비 검사코드 -> 병원 검사코드 매핑 한 줄. hospital_code가 비어 있으면 미매핑."""
+    device_id: str
+    device_code: str
+    hospital_code: str = ""
+    unit_factor: float = 1.0
+    hospital_unit: str = ""
 
 
 @dataclass
@@ -41,6 +60,11 @@ class DataSource(Protocol):
     def devices(self) -> list[DeviceStatus]: ...
     def send(self, ids: list[int]) -> None: ...
     def set_auto_send(self, device_id: str, auto: bool) -> None: ...
+    def approve(self, ids: list[int]) -> int: ...  # 경고 플래그 결과를 검사자가 확인(승인)
+    def match_patient(self, ids: list[int], patient_id: str, name: str) -> int: ...  # 매칭 대기 결과에 환자 지정
+    def code_maps(self) -> list[CodeMap]: ...
+    def set_hospital_code(self, device_id: str, device_code: str, hospital_code: str,
+                          unit_factor: float, hospital_unit: str) -> None: ...
     def tick(self) -> None: ...  # 새 결과 수신/자동 전송 처리
 
 
@@ -79,6 +103,30 @@ class FakeDataSource:
         for d in self._devs:
             if d.device_id == device_id:
                 d.auto_send = auto
+
+    def approve(self, ids):
+        n = 0
+        for r in self._rows:
+            if r.id in ids and r.send_status == SEND_REVIEW:
+                r.send_status, n = SEND_PENDING, n + 1
+        return n
+
+    def match_patient(self, ids, patient_id, name):
+        n = 0
+        for r in self._rows:
+            if r.id in ids and r.send_status == SEND_HOLD and patient_id.strip():
+                r.patient_id, r.patient_name, r.send_status, n = patient_id, name, SEND_PENDING, n + 1
+        return n
+
+    def code_maps(self):
+        if not hasattr(self, "_maps"):
+            self._maps = [CodeMap("chem01", "GLU", "L3001", 1.0, "mg/dL"), CodeMap("chem01", "CRP"),
+                          CodeMap("hema01", "HGB", "H1002", 1.0, "g/dL")]
+        return list(self._maps)
+
+    def set_hospital_code(self, device_id, device_code, hospital_code, unit_factor, hospital_unit):
+        self._maps = [m for m in self.code_maps() if (m.device_id, m.device_code) != (device_id, device_code)]
+        self._maps.append(CodeMap(device_id, device_code, hospital_code, unit_factor, hospital_unit))
 
     def tick(self):
         """자동 장비의 전송 대기 건을 EMR로 보낸 것으로 처리 (실제 Uplink 연결 전 가짜 동작)."""

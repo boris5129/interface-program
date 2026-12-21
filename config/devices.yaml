@@ -3,7 +3,9 @@ devices:
   - id: sim01
     name: ASTM simulator
     transport: {type: tcp_server, host: 127.0.0.1, port: 5000}
+    category: chemistry       # chemistry / hematology / poct
     protocol: astm
     parser: astm_generic
     encoding: ascii
+    hold_flagged_results: false  # true: results with instrument warning flags wait for manual confirmation
     direction: receive_only   # receive_only / bidirectional
