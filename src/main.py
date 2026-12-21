@@ -11,6 +11,7 @@ async def start(cfg_path: str = "config/devices.yaml", store: Store | None = Non
     store = store or Store()
     handles = []
     for d in cfg.get("devices", []):
+        store.register_device(d["id"], d.get("name", ""), d.get("category", "chemistry"))
         t, parser = d["transport"], d.get("parser", "astm_generic")
         if t["type"] == "tcp_server":
             handles.append(await run_tcp_server(t.get("host", "0.0.0.0"), t["port"], d["id"], store, parser))

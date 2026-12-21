@@ -142,3 +142,46 @@ def test_device_status_tcp_and_serial(tmp_path):
         return mid_state, st()
     mid, end = asyncio.run(run())
     assert mid == "connected" and end[0] == "disconnected"
+
+
+QC_SAMPLE = [
+    "H|\\^&|||Chem^1.0",
+    "O|1|QC0001||^^^GLU|R||||||Q",
+    "R|1|^^^GLU|98|mg/dL|90-110|N||F||op1||20261221090000|SN123",
+    "L|1|N",
+]
+NOPID_SAMPLE = ["H|\\^&", "P|1", "O|1|S9||^^^GLU", "R|1|^^^GLU|90|mg/dL|70-110|N||F", "L|1|N"]
+
+
+def test_chemistry_qc_excluded_unmatched_held_and_code_map(tmp_path):
+    from src.uplink import Dispatcher
+    s = Store(tmp_path, tmp_path / "t.db")
+    qc = parse_astm(QC_SAMPLE)
+    assert qc.results[0].result_type == "qc" and qc.results[0].operator_id == "op1"
+    s.save_parsed(s.save_raw("c", b"1"), "c", qc)
+    s.save_parsed(s.save_raw("c", b"2"), "c", parse_astm(NOPID_SAMPLE))
+    s.save_parsed(s.save_raw("c", b"3"), "c", parse_astm(SAMPLE))
+    st = dict(s.db.execute("SELECT specimen_id||test_code, upload_status FROM result").fetchall())
+    assert st["QC0001GLU"] == "excluded" and st["S9GLU"] == "hold" and st["SPC0001GLU"] == "pending"
+    sent = []
+    class U:
+        def send(self, rs): sent.extend(rs); return True
+    Dispatcher(s, U()).run_once()
+    assert {r.specimen_id for r in sent} == {"SPC0001"}  # only matched patient results
+    unmapped = [r[0] for r in s.db.execute("SELECT device_code FROM test_code_map WHERE hospital_code IS NULL")]
+    assert set(unmapped) == {"GLU", "HGB"}
+    assert s.set_hospital_code("c", "GLU", "L3010") == 3
+    assert s.db.execute("SELECT DISTINCT hospital_code FROM result WHERE test_code='GLU'").fetchone()[0] == "L3010"
+
+
+def test_migration_adds_columns_to_old_db(tmp_path):
+    import sqlite3
+    db = tmp_path / "old.db"
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE result(id INTEGER PRIMARY KEY, message_id INTEGER, device_id TEXT, patient_id TEXT, "
+              "specimen_id TEXT, test_code TEXT, value TEXT, unit TEXT, reference_range TEXT, flag TEXT, "
+              "result_at TEXT, upload_status TEXT DEFAULT 'pending')")
+    c.commit(); c.close()
+    s = Store(tmp_path, db)
+    cols = {r[1] for r in s.db.execute("PRAGMA table_info(result)")}
+    assert {"result_type", "attempts", "hospital_code"} <= cols
