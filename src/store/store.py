@@ -1,0 +1,55 @@
+from __future__ import annotations
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+from ..models import ParsedMessage
+
+
+class Store:
+    """Raw log file first, then SQLite. Raw data is saved before any parsing."""
+
+    def __init__(self, log_dir: str | Path = "logs", db_path: str | Path = "logs/results.db"):
+        self.log_dir = Path(log_dir)
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(str(db_path), check_same_thread=False)
+        self.db.executescript("""
+        CREATE TABLE IF NOT EXISTS message(id INTEGER PRIMARY KEY, device_id TEXT, received_at TEXT,
+            raw BLOB, status TEXT, error TEXT);
+        CREATE TABLE IF NOT EXISTS patient(id INTEGER PRIMARY KEY, message_id INTEGER, patient_id TEXT,
+            name TEXT, birth_date TEXT, sex TEXT);
+        CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, message_id INTEGER, device_id TEXT,
+            patient_id TEXT, specimen_id TEXT, test_code TEXT, value TEXT, unit TEXT, reference_range TEXT,
+            flag TEXT, result_at TEXT, upload_status TEXT DEFAULT 'pending',
+            UNIQUE(device_id, specimen_id, test_code, result_at));
+        """)
+
+    def save_raw(self, device_id: str, raw: bytes, status: str = "received") -> int:
+        now = datetime.now()
+        with open(self.log_dir / f"{device_id}_{now:%Y%m%d}.log", "ab") as fh:
+            fh.write(f"# {now.isoformat()} {status}\n".encode() + raw + b"\n")
+        cur = self.db.execute("INSERT INTO message(device_id,received_at,raw,status) VALUES(?,?,?,?)",
+                              (device_id, now.isoformat(), raw, status))
+        self.db.commit()
+        return cur.lastrowid
+
+    def set_status(self, message_id: int, status: str, error: str = "") -> None:
+        self.db.execute("UPDATE message SET status=?, error=? WHERE id=?", (status, error, message_id))
+        self.db.commit()
+
+    def save_parsed(self, message_id: int, device_id: str, msg: ParsedMessage) -> int:
+        """Returns number of new results (duplicates are ignored)."""
+        pid = msg.patient.patient_id if msg.patient else ""
+        if msg.patient:
+            p = msg.patient
+            self.db.execute("INSERT INTO patient(message_id,patient_id,name,birth_date,sex) VALUES(?,?,?,?,?)",
+                            (message_id, p.patient_id, p.name, p.birth_date, p.sex))
+        new = 0
+        for r in msg.results:
+            cur = self.db.execute(
+                "INSERT OR IGNORE INTO result(message_id,device_id,patient_id,specimen_id,test_code,value,unit,"
+                "reference_range,flag,result_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (message_id, device_id, pid, r.specimen_id, r.test_code, r.value, r.unit,
+                 r.reference_range, r.flag, r.result_at))
+            new += cur.rowcount
+        self.db.commit()
+        return new
