@@ -94,6 +94,11 @@ def test_biochem_statuses_approve_and_mapping(tmp_path):
     assert src.approve([glu.id]) == 1
     src.tick()
     assert {r.id: r.send_status for r in src.results()}[glu.id] == "전송 완료"
+    # 환자 수동 매칭: 매칭 대기 -> 전송 대기, 이름 조회 가능
+    alt = {r.test_code: r for r in src.results() if r.specimen_id == "S1"}["ALT"]
+    assert src.match_patient([alt.id], "PID9", "김철수") == 1
+    alt = {r.test_code: r for r in src.results() if r.specimen_id == "S1"}["ALT"]
+    assert (alt.patient_id, alt.patient_name, alt.send_status) == ("PID9", "김철수", "전송 대기")
     # 화면: 종류 필터 기본 '환자', 관리자만 매핑 탭
     app = QApplication.instance() or QApplication([])
     win = MainWindow(authenticate("admin", "admin1234"), src)

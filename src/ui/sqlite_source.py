@@ -84,6 +84,9 @@ class SqliteSource:
     def approve(self, ids: list[int]) -> int:
         return self.store.approve_results(ids) if ids else 0
 
+    def match_patient(self, ids: list[int], patient_id: str, name: str) -> int:
+        return self.store.match_patient(ids, patient_id, name) if ids else 0
+
     def code_maps(self) -> list[CodeMap]:
         q = "SELECT device_id, device_code, hospital_code, unit_factor, hospital_unit FROM test_code_map ORDER BY hospital_code IS NOT NULL, device_id, device_code"
         return [CodeMap(a, b, c or "", 1.0 if f is None else f, u or "") for a, b, c, f, u in self.store.db.execute(q)]

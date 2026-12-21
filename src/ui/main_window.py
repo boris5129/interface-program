@@ -51,13 +51,16 @@ class ResultsTab(QWidget):
         approve_btn = QPushButton("경고 결과 승인")
         approve_btn.setToolTip("장비 경고 플래그가 붙어 '확인 대기'인 결과를 확인하고 전송 대기로 넘깁니다")
         approve_btn.clicked.connect(self.approve_selected)
+        match_btn = QPushButton("환자 매칭")
+        match_btn.setToolTip("환자번호 없이 들어온 '매칭 대기' 결과에 환자를 지정합니다")
+        match_btn.clicked.connect(self.match_selected)
         send_btn = QPushButton("선택 결과 전송")
         send_btn.clicked.connect(self.send_selected)
         xl_btn = QPushButton("엑셀 내보내기")
         xl_btn.clicked.connect(self.export_excel)
         self.status = QLabel()
         top = QHBoxLayout()
-        for w in (QLabel("장비"), self.dev_filter, self.type_filter, self.search, approve_btn, send_btn, xl_btn):
+        for w in (QLabel("장비"), self.dev_filter, self.type_filter, self.search, match_btn, approve_btn, send_btn, xl_btn):
             top.addWidget(w)
         top.setStretch(3, 1)
         self.setToolTip('자동: 수신 즉시 병원 EMR로 전송 / 수동: "선택 결과 전송"으로 직접 전송')
@@ -127,6 +130,16 @@ class ResultsTab(QWidget):
         return [self.proxy.index(i.row(), 0).data(Qt.ItemDataRole.UserRole)
                 for i in self.table.selectionModel().selectedRows()]
 
+    def match_selected(self):
+        ids = [i for i in self._selected_ids() if self.rows[i].send_status == SEND_HOLD]
+        if not ids:
+            QMessageBox.information(self, "환자 매칭", "'매칭 대기' 결과를 선택하세요.")
+            return
+        dlg = PatientDialog(len(ids), self)
+        if dlg.exec():
+            self.src.match_patient(ids, dlg.pid.text().strip(), dlg.name.text().strip())
+            self.refresh()
+
     def approve_selected(self):
         ids = [i for i in self._selected_ids() if self.rows[i].send_status == SEND_REVIEW]
         if not ids:
@@ -183,6 +196,27 @@ class DevicesTab(QWidget):
         d = next(d for d in self.src.devices() if d.device_id == dev_id)
         self.src.set_auto_send(dev_id, not d.auto_send)
         self.reload()
+
+
+class PatientDialog(QDialog):
+    def __init__(self, n: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"환자 매칭 ({n}건)")
+        self.pid = QLineEdit()
+        self.name = QLineEdit()
+        form = QFormLayout(self)
+        form.addRow("환자번호", self.pid)
+        form.addRow("환자명", self.name)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self._ok)
+        bb.rejected.connect(self.reject)
+        form.addRow(bb)
+
+    def _ok(self):
+        if not self.pid.text().strip():
+            QMessageBox.warning(self, "환자 매칭", "환자번호를 입력하세요.")
+            return
+        self.accept()
 
 
 class MappingDialog(QDialog):

@@ -61,6 +61,7 @@ class DataSource(Protocol):
     def send(self, ids: list[int]) -> None: ...
     def set_auto_send(self, device_id: str, auto: bool) -> None: ...
     def approve(self, ids: list[int]) -> int: ...  # 경고 플래그 결과를 검사자가 확인(승인)
+    def match_patient(self, ids: list[int], patient_id: str, name: str) -> int: ...  # 매칭 대기 결과에 환자 지정
     def code_maps(self) -> list[CodeMap]: ...
     def set_hospital_code(self, device_id: str, device_code: str, hospital_code: str,
                           unit_factor: float, hospital_unit: str) -> None: ...
@@ -108,6 +109,13 @@ class FakeDataSource:
         for r in self._rows:
             if r.id in ids and r.send_status == SEND_REVIEW:
                 r.send_status, n = SEND_PENDING, n + 1
+        return n
+
+    def match_patient(self, ids, patient_id, name):
+        n = 0
+        for r in self._rows:
+            if r.id in ids and r.send_status == SEND_HOLD and patient_id.strip():
+                r.patient_id, r.patient_name, r.send_status, n = patient_id, name, SEND_PENDING, n + 1
         return n
 
     def code_maps(self):
