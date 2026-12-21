@@ -15,9 +15,11 @@ async def start(cfg_path: str = "config/devices.yaml", store: Store | None = Non
                              d.get("hold_flagged_results", False))
         t, parser = d["transport"], d.get("parser", "astm_generic")
         if t["type"] == "tcp_server":
-            handles.append(await run_tcp_server(t.get("host", "0.0.0.0"), t["port"], d["id"], store, parser))
+            handles.append(await run_tcp_server(t.get("host", "0.0.0.0"), t["port"], d["id"], store, parser,
+                                                d.get("protocol", "astm"), d.get("protocol_options")))
         elif t["type"] == "serial":
-            handles.append(asyncio.create_task(run_serial(t, d["id"], store, parser)))
+            handles.append(asyncio.create_task(run_serial(t, d["id"], store, parser, protocol=d.get("protocol", "astm"),
+                                                          protocol_options=d.get("protocol_options"))))
         else:
             raise ValueError(f"{d['id']}: unsupported transport {t['type']}")
     return handles

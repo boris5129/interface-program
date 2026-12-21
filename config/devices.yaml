@@ -9,3 +9,19 @@ devices:
     encoding: ascii
     hold_flagged_results: false  # true: results with instrument warning flags wait for manual confirmation
     direction: receive_only   # receive_only / bidirectional
+
+  # Hitachi 3100 chemistry analyzer (manual ch.15). Values below = analyzer defaults; they must match
+  # the analyzer's [Menu]>[Parameters]>[System]>[Com. Parameters] screen.
+  - id: hitachi3100_01
+    name: Hitachi 3100 (chemistry)
+    category: chemistry
+    transport: {type: serial, port: COM3, baudrate: 9600, bytesize: 7, parity: E, stopbits: 2, rtscts: false}
+    protocol: hitachi3100
+    protocol_options:
+      end_code: etx_bcc        # etx_bcc / cr_lf_etx / etx / etx_cr_lf / etx_cks_cr
+      reply_delay: 0.15        # seconds; manual: wait >= 0.1 s, answer within Retry Time Out (default 2 s)
+      mor_char: ">"            # MOR frame char; manual table shows the same cell as ANY (">") - verify on the real unit
+    parser: hitachi3100
+    encoding: ascii
+    hold_flagged_results: true  # results with a data alarm wait for operator confirmation
+    direction: receive_only     # test selection (SPE) inquiries are answered with MOR for now
