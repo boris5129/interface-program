@@ -124,3 +124,21 @@ def test_serial_receive_with_fake_port(tmp_path, monkeypatch):
     store = asyncio.run(run())
     assert len(opens) >= 2  # reopened after the 'unplug'
     assert store.db.execute("SELECT COUNT(*) FROM result").fetchone()[0] == 2
+
+
+def test_device_status_tcp_and_serial(tmp_path):
+    async def run():
+        store = Store(tmp_path, tmp_path / "t.db")
+        srv = await run_tcp_server("127.0.0.1", 0, "sim01", store)
+        st = lambda: store.db.execute("SELECT state,last_message_at FROM device_status WHERE device_id='sim01'").fetchone()
+        assert st()[0] == "disconnected"
+        port = srv.sockets[0].getsockname()[1]
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        await asyncio.sleep(0.1)
+        mid_state = st()[0]
+        w.close()
+        await asyncio.sleep(0.2)
+        srv.close()
+        return mid_state, st()
+    mid, end = asyncio.run(run())
+    assert mid == "connected" and end[0] == "disconnected"
