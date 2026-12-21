@@ -5,6 +5,19 @@ from pathlib import Path
 from ..models import ParsedMessage, Result
 
 
+def convert_value(value: str, unit: str, factor: float | None, hospital_unit: str | None):
+    """Return (converted_value, converted_unit). Non-numeric values (e.g. 'Positive', '<5') are passed through."""
+    f = 1.0 if factor is None else factor
+    unit_out = hospital_unit or unit
+    if f == 1.0:
+        return value, unit_out
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return value, unit_out
+    return f"{v * f:.6g}", unit_out
+
+
 class Store:
     """Raw log file first, then SQLite. Raw data is saved before any parsing."""
 
@@ -33,7 +46,7 @@ class Store:
     _RESULT_COLS = {"result_type": "TEXT DEFAULT 'patient'", "flags": "TEXT DEFAULT ''",
                     "operator_id": "TEXT DEFAULT ''", "device_serial": "TEXT DEFAULT ''",
                     "lot_no": "TEXT DEFAULT ''", "qc_level": "TEXT DEFAULT ''",
-                    "patient_matched": "INTEGER DEFAULT 1", "hospital_code": "TEXT",
+                    "patient_matched": "INTEGER DEFAULT 1", "hospital_code": "TEXT", "converted_value": "TEXT", "converted_unit": "TEXT",
                     "attempts": "INTEGER DEFAULT 0"}
 
     def _migrate(self) -> None:
@@ -41,12 +54,18 @@ class Store:
         for col, ddl in self._RESULT_COLS.items():
             if col not in have:
                 self.db.execute(f"ALTER TABLE result ADD COLUMN {col} {ddl}")
+        for tbl, col, ddl in (("device", "hold_flagged", "INTEGER DEFAULT 0"),
+                              ("test_code_map", "hospital_unit", "TEXT")):
+            if col not in {r[1] for r in self.db.execute(f"PRAGMA table_info({tbl})")}:
+                self.db.execute(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}")
         self.db.execute("CREATE INDEX IF NOT EXISTS ix_result_type ON result(result_type, device_id, result_at)")
         self.db.commit()
 
-    def register_device(self, device_id: str, name: str = "", category: str = "") -> None:
-        self.db.execute("INSERT INTO device(device_id,name,category) VALUES(?,?,?) ON CONFLICT(device_id) "
-                        "DO UPDATE SET name=excluded.name, category=excluded.category", (device_id, name, category))
+    def register_device(self, device_id: str, name: str = "", category: str = "", hold_flagged: bool = False) -> None:
+        """hold_flagged: results carrying instrument warning flags wait for manual confirmation (status 'review')."""
+        self.db.execute("INSERT INTO device(device_id,name,category,hold_flagged) VALUES(?,?,?,?) "
+                        "ON CONFLICT(device_id) DO UPDATE SET name=excluded.name, category=excluded.category, "
+                        "hold_flagged=excluded.hold_flagged", (device_id, name, category, int(hold_flagged)))
         self.db.commit()
 
     def save_raw(self, device_id: str, raw: bytes, status: str = "received") -> int:
@@ -79,28 +98,35 @@ class Store:
             # first time a device code is seen it is listed (hospital_code empty) for the admin to fill in
             self.db.execute("INSERT OR IGNORE INTO test_code_map(device_id,device_code,first_seen_at) VALUES(?,?,?)",
                             (device_id, r.test_code, now))
-            hosp = self.db.execute("SELECT hospital_code FROM test_code_map WHERE device_id=? AND device_code=?",
-                                   (device_id, r.test_code)).fetchone()[0]
+            hosp, factor, h_unit = self.db.execute(
+                "SELECT hospital_code, unit_factor, hospital_unit FROM test_code_map WHERE device_id=? AND device_code=?",
+                (device_id, r.test_code)).fetchone()
+            conv_val, conv_unit = convert_value(r.value, r.unit, factor, h_unit) if hosp else (None, None)
+            row = self.db.execute("SELECT hold_flagged FROM device WHERE device_id=?", (device_id,)).fetchone()
+            hold_flagged = bool(row and row[0])
             # QC/calibration are stored but never uploaded; unmatched patients wait for manual matching
             if r.result_type != "patient":
                 status = "excluded"
             elif not r.patient_matched:
                 status = "hold"
+            elif hold_flagged and r.flags:
+                status = "review"
             else:
                 status = r.upload_status
             cur = self.db.execute(
                 "INSERT OR IGNORE INTO result(message_id,device_id,patient_id,specimen_id,test_code,value,unit,"
                 "reference_range,flag,result_at,upload_status,result_type,flags,operator_id,device_serial,lot_no,"
-                "qc_level,patient_matched,hospital_code) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "qc_level,patient_matched,hospital_code,converted_value,converted_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (message_id, device_id, pid, r.specimen_id, r.test_code, r.value, r.unit,
                  r.reference_range, r.flag, r.result_at, status, r.result_type, ",".join(r.flags),
-                 r.operator_id, r.device_serial, r.lot_no, r.qc_level, int(r.patient_matched), hosp))
+                 r.operator_id, r.device_serial, r.lot_no, r.qc_level, int(r.patient_matched), hosp, conv_val, conv_unit))
             new += cur.rowcount
         self.db.commit()
         return new
 
     def pending_results(self, ids: list[int] | None = None, max_attempts: int = 5) -> list[tuple[int, Result]]:
-        q = ("SELECT id,specimen_id,test_code,value,unit,reference_range,flag,result_at "
+        q = ("SELECT id,specimen_id,COALESCE(hospital_code,test_code),COALESCE(converted_value,value),"
+             "COALESCE(converted_unit,unit),reference_range,flag,result_at "
              "FROM result WHERE upload_status IN ('pending','failed') AND result_type='patient' AND attempts < ?")
         args: list = [max_attempts]
         if ids is not None:
@@ -121,12 +147,27 @@ class Store:
             "updated_at=excluded.updated_at", (device_id, state, detail, datetime.now().isoformat()))
         self.db.commit()
 
-    def set_hospital_code(self, device_id: str, device_code: str, hospital_code: str, unit_factor: float = 1.0) -> int:
-        """Admin fills in the mapping; also back-fills results already stored. Returns updated result rows."""
-        self.db.execute("INSERT INTO test_code_map(device_id,device_code,hospital_code,unit_factor) VALUES(?,?,?,?) "
-                        "ON CONFLICT(device_id,device_code) DO UPDATE SET hospital_code=excluded.hospital_code, "
-                        "unit_factor=excluded.unit_factor", (device_id, device_code, hospital_code, unit_factor))
-        cur = self.db.execute("UPDATE result SET hospital_code=? WHERE device_id=? AND test_code=?",
-                              (hospital_code, device_id, device_code))
+    def set_hospital_code(self, device_id: str, device_code: str, hospital_code: str, unit_factor: float = 1.0,
+                          hospital_unit: str | None = None) -> int:
+        """Admin fills in the mapping; back-fills stored results (code and converted value). Returns updated rows."""
+        self.db.execute("INSERT INTO test_code_map(device_id,device_code,hospital_code,unit_factor,hospital_unit) "
+                        "VALUES(?,?,?,?,?) ON CONFLICT(device_id,device_code) DO UPDATE SET "
+                        "hospital_code=excluded.hospital_code, unit_factor=excluded.unit_factor, "
+                        "hospital_unit=excluded.hospital_unit",
+                        (device_id, device_code, hospital_code, unit_factor, hospital_unit))
+        rows = self.db.execute("SELECT id,value,unit FROM result WHERE device_id=? AND test_code=?",
+                               (device_id, device_code)).fetchall()
+        for rid, val, unit in rows:
+            cv, cu = convert_value(val, unit, unit_factor, hospital_unit)
+            self.db.execute("UPDATE result SET hospital_code=?, converted_value=?, converted_unit=? WHERE id=?",
+                            (hospital_code, cv, cu, rid))
+        self.db.commit()
+        return len(rows)
+
+    def approve_results(self, ids: list[int]) -> int:
+        """Operator confirmed flagged results ('review' -> 'pending'), they then follow the normal upload path."""
+        cur = self.db.execute(
+            f"UPDATE result SET upload_status='pending' WHERE upload_status='review' AND id IN ({','.join('?' * len(ids))})",
+            ids)
         self.db.commit()
         return cur.rowcount

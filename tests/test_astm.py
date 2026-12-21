@@ -185,3 +185,38 @@ def test_migration_adds_columns_to_old_db(tmp_path):
     s = Store(tmp_path, db)
     cols = {r[1] for r in s.db.execute("PRAGMA table_info(result)")}
     assert {"result_type", "attempts", "hospital_code"} <= cols
+
+
+FLAG_SAMPLE = ["H|\\^&", "P|1||P1||Kim", "O|1|S5||^^^GLU", "R|1|^^^GLU|5.5|mmol/L|3.9-6.1|N|DIL", "L|1|N"]
+
+
+def test_flagged_hold_approve_and_unit_conversion(tmp_path):
+    from src.uplink import Dispatcher
+    s = Store(tmp_path, tmp_path / "t.db")
+    s.register_device("c", "chem", "chemistry", hold_flagged=True)
+    s.set_hospital_code("c", "GLU", "L3010", unit_factor=18.016, hospital_unit="mg/dL")
+    m = parse_astm(FLAG_SAMPLE)
+    assert m.results[0].flags == ["DIL"]
+    s.save_parsed(s.save_raw("c", b"1"), "c", m)
+    sent = []
+    class U:
+        def send(self, rs): sent.extend(rs); return True
+    d = Dispatcher(s, U())
+    assert d.run_once() == {"sent": 0, "failed": 0}  # held for review
+    rid = s.db.execute("SELECT id FROM result").fetchone()[0]
+    assert s.db.execute("SELECT upload_status FROM result").fetchone()[0] == "review"
+    assert s.approve_results([rid]) == 1
+    assert d.run_once()["sent"] == 1
+    r = sent[0]
+    assert (r.test_code, r.value, r.unit) == ("L3010", "99.088", "mg/dL")  # 5.5 * 18.016
+    assert s.db.execute("SELECT value, unit FROM result").fetchone() == ("5.5", "mmol/L")  # raw kept
+
+
+def test_convert_passthrough_and_backfill(tmp_path):
+    from src.store.store import convert_value
+    assert convert_value("<5", "mg/dL", 2.0, "x") == ("<5", "x")
+    assert convert_value("10", "a", 1.0, None) == ("10", "a")
+    s = Store(tmp_path, tmp_path / "t.db")
+    s.save_parsed(s.save_raw("c", b"1"), "c", parse_astm(FLAG_SAMPLE))
+    assert s.set_hospital_code("c", "GLU", "L3010", 2.0, "u") == 1
+    assert s.db.execute("SELECT converted_value, converted_unit FROM result").fetchone() == ("11", "u")
