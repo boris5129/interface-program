@@ -1,0 +1,31 @@
+name: Build Windows exe
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/project-thread-370ium]
+    paths: [run_ui.py, run_receiver.py, src/**, config/**, requirements*.txt, .github/workflows/build-windows.yml]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install -r requirements.txt -r requirements-ui.txt pyinstaller
+      - run: python -m pytest -q tests
+        env: { QT_QPA_PLATFORM: offscreen }
+      - run: |
+          pyinstaller --noconfirm --windowed --name 장비연동화면 run_ui.py
+          pyinstaller --noconfirm --console --name 장비수신 run_receiver.py
+      - name: Assemble
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/장비연동 | Out-Null
+          Copy-Item -Recurse "dist/장비연동화면/*" dist/장비연동
+          Copy-Item -Recurse -Force "dist/장비수신/*" dist/장비연동
+          Copy-Item -Recurse config dist/장비연동/config
+          New-Item -ItemType Directory dist/장비연동/logs | Out-Null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 장비연동-windows
+          path: dist/장비연동
