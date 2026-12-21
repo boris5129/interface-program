@@ -46,16 +46,19 @@ def test_window_filter_and_send():
     assert tab.rows[sid].send_status == SEND_SENT
 
 
-def test_auto_and_manual_send():
-    from src.ui.data import SEND_PENDING
+def test_per_device_mode_and_many_devices():
+    from src.ui.data import SEND_PENDING, DeviceStatus
     app = QApplication.instance() or QApplication([])
     src = FakeDataSource(30)
-    win = MainWindow(authenticate("tech", "tech1234"), src)
-    tab = win.results_tab
-    tab.mode.setCurrentIndex(1)  # 수동
-    assert not src.auto_send
-    src._rows[0].send_status = SEND_PENDING
-    tab.refresh()
-    assert src._rows[0].send_status == SEND_PENDING
-    tab.mode.setCurrentIndex(0)  # 자동
-    assert all(r.send_status == SEND_SENT for r in src.results())
+    src.set_auto_send("hema01", False)
+    for r in src._rows:
+        r.send_status = SEND_PENDING
+    for i in range(40):  # 장비가 계속 추가되어도 화면이 따라가는지
+        src._devs.append(DeviceStatus(f"dev{i:02d}", f"장비{i}", f"COM{10 + i}", "대기", None))
+    win = MainWindow(authenticate("admin", "admin1234"), src)
+    win.results_tab.refresh()
+    for r in src.results():
+        assert (r.send_status == SEND_SENT) == (r.device_id != "hema01")
+    assert win.devices_tab.model.rowCount() == 43
+    win.devices_tab._toggle_mode(win.devices_tab.model.index(0, 5))
+    assert src.devices()[0].auto_send is True

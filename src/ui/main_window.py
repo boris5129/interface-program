@@ -46,12 +46,8 @@ class ResultsTab(QWidget):
         xl_btn = QPushButton("엑셀 내보내기")
         xl_btn.clicked.connect(self.export_excel)
         self.status = QLabel()
-        self.mode = QComboBox()
-        self.mode.addItems(["자동 전송", "수동 전송"])
-        self.mode.setCurrentIndex(0 if src.auto_send else 1)
-        self.mode.currentIndexChanged.connect(self._mode_changed)
         top = QHBoxLayout()
-        for w in (QLabel("장비"), self.dev_filter, self.search, QLabel("전송 방식"), self.mode, send_btn, xl_btn):
+        for w in (QLabel("장비"), self.dev_filter, self.search, send_btn, xl_btn):
             top.addWidget(w)
         top.setStretch(2, 1)
         self.setToolTip('자동: 수신 즉시 병원 EMR로 전송 / 수동: "선택 결과 전송"으로 직접 전송')
@@ -101,12 +97,8 @@ class ResultsTab(QWidget):
         v = self._visible()
         pend = sum(r.send_status == SEND_PENDING for r in v)
         fail = sum(r.send_status == SEND_FAILED for r in v)
-        mode = "자동" if self.src.auto_send else "수동"
-        self.status.setText(f"표시 {len(v)}건 / 전송 대기 {pend}건 / 전송 실패 {fail}건 (전송 방식: {mode})")
-
-    def _mode_changed(self, idx):
-        self.src.auto_send = idx == 0
-        self.refresh()
+        manual = sum(not d.auto_send for d in self.src.devices())
+        self.status.setText(f"표시 {len(v)}건 / 전송 대기 {pend}건 / 전송 실패 {fail}건 (수동 전송 장비 {manual}대)")
 
     def refresh(self):
         self.src.tick()
@@ -133,8 +125,10 @@ class DevicesTab(QWidget):
         super().__init__()
         self.src = src
         self.table = QTableView()
-        self.model = QStandardItemModel(0, 5)
-        self.model.setHorizontalHeaderLabels(["장비", "이름", "포트", "상태", "마지막 수신"])
+        self.model = QStandardItemModel(0, 6)
+        self.model.setHorizontalHeaderLabels(["장비", "이름", "포트", "상태", "마지막 수신", "전송 방식"])
+        self.table.setSortingEnabled(True)
+        self.table.doubleClicked.connect(self._toggle_mode)
         self.table.setModel(self.model)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -145,9 +139,20 @@ class DevicesTab(QWidget):
         self.model.setRowCount(0)
         for d in self.src.devices():
             last = d.last_received.strftime("%Y-%m-%d %H:%M") if d.last_received else "-"
-            items = [QStandardItem(v) for v in (d.device_id, d.name, d.port, d.state, last)]
+            items = [QStandardItem(v) for v in (d.device_id, d.name, d.port, d.state, last,
+                                                "자동" if d.auto_send else "수동")]
             items[3].setForeground(QColor(STATE_COLOR.get(d.state, "#000")))
             self.model.appendRow(items)
+
+
+    def _toggle_mode(self, index):
+        """전송 방식 칸을 더블클릭하면 해당 장비의 자동/수동 전환."""
+        if index.column() != 5:
+            return
+        dev_id = self.model.item(index.row(), 0).text()
+        d = next(d for d in self.src.devices() if d.device_id == dev_id)
+        self.src.set_auto_send(dev_id, not d.auto_send)
+        self.reload()
 
 
 class MainWindow(QMainWindow):
