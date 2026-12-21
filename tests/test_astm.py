@@ -118,7 +118,10 @@ def test_serial_receive_with_fake_port(tmp_path, monkeypatch):
     async def run():
         store = Store(tmp_path, tmp_path / "t.db")
         task = asyncio.create_task(run_serial({"port": "COMX"}, "ser01", store, "astm_generic", retry_s=0.05))
-        await asyncio.sleep(0.5)
+        for _ in range(100):  # wait for the reopen instead of a fixed sleep (slow CI runners)
+            if len(opens) >= 2 and store.db.execute("SELECT COUNT(*) FROM result").fetchone()[0] == 2:
+                break
+            await asyncio.sleep(0.1)
         task.cancel()
         return store
     store = asyncio.run(run())
