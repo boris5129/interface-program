@@ -15,6 +15,8 @@ class Store:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS message(id INTEGER PRIMARY KEY, device_id TEXT, received_at TEXT,
             raw BLOB, status TEXT, error TEXT);
+        CREATE TABLE IF NOT EXISTS device_status(device_id TEXT PRIMARY KEY, state TEXT, detail TEXT,
+            updated_at TEXT, last_message_at TEXT);
         CREATE TABLE IF NOT EXISTS patient(id INTEGER PRIMARY KEY, message_id INTEGER, patient_id TEXT,
             name TEXT, birth_date TEXT, sex TEXT);
         CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, message_id INTEGER, device_id TEXT,
@@ -29,6 +31,10 @@ class Store:
             fh.write(f"# {now.isoformat()} {status}\n".encode() + raw + b"\n")
         cur = self.db.execute("INSERT INTO message(device_id,received_at,raw,status) VALUES(?,?,?,?)",
                               (device_id, now.isoformat(), raw, status))
+        self.db.execute(
+            "INSERT INTO device_status(device_id,state,detail,updated_at,last_message_at) VALUES(?,?,?,?,?) "
+            "ON CONFLICT(device_id) DO UPDATE SET last_message_at=excluded.last_message_at",
+            (device_id, "disconnected", "", now.isoformat(), now.isoformat()))
         self.db.commit()
         return cur.lastrowid
 
@@ -66,4 +72,12 @@ class Store:
     def mark_upload(self, result_id: int, ok: bool) -> None:
         self.db.execute("UPDATE result SET upload_status=?, attempts=attempts+1 WHERE id=?",
                         ("sent" if ok else "failed", result_id))
+        self.db.commit()
+
+    def set_device_state(self, device_id: str, state: str, detail: str = "") -> None:
+        """state: connected / disconnected / reconnecting. UI reads the device_status table."""
+        self.db.execute(
+            "INSERT INTO device_status(device_id,state,detail,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(device_id) DO UPDATE SET state=excluded.state, detail=excluded.detail, "
+            "updated_at=excluded.updated_at", (device_id, state, detail, datetime.now().isoformat()))
         self.db.commit()

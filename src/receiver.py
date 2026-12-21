@@ -12,6 +12,7 @@ async def handle_astm_connection(reader: asyncio.StreamReader, writer: asyncio.S
                                  parser: str = "astm_generic") -> None:
     rx = AstmReceiver()
     done = 0
+    store.set_device_state(device_id, "connected")
     try:
         while True:
             try:
@@ -37,10 +38,12 @@ async def handle_astm_connection(reader: asyncio.StreamReader, writer: asyncio.S
                     store.set_status(mid, "error", str(e))
     finally:
         writer.close()
+        store.set_device_state(device_id, "disconnected")
 
 
 async def run_tcp_server(host: str, port: int, device_id: str, store: Store,
                          parser: str = "astm_generic") -> asyncio.Server:
+    store.set_device_state(device_id, "disconnected", f"listening on {host}:{port}")
     return await asyncio.start_server(
         lambda r, w: handle_astm_connection(r, w, device_id, store, parser=parser), host, port)
 
@@ -69,11 +72,13 @@ class _SerialRW:
 async def run_serial(cfg: dict, device_id: str, store: Store, parser: str, retry_s: float = 5.0) -> None:
     """Open the port, receive until it disappears, then retry every retry_s seconds."""
     import serial
+    store.set_device_state(device_id, "disconnected", f"waiting for {cfg['port']}")
     while True:
         try:
             ser = serial.Serial(cfg["port"], cfg.get("baudrate", 9600), bytesize=cfg.get("bytesize", 8),
                                 parity=cfg.get("parity", "N"), stopbits=cfg.get("stopbits", 1), timeout=1)
-        except (serial.SerialException, OSError):
+        except (serial.SerialException, OSError) as e:
+            store.set_device_state(device_id, "reconnecting", f"{cfg['port']}: {e}")
             await asyncio.sleep(retry_s)
             continue
         rw = _SerialRW(ser)
@@ -81,4 +86,5 @@ async def run_serial(cfg: dict, device_id: str, store: Store, parser: str, retry
             await handle_astm_connection(rw, rw, device_id, store, parser=parser, idle_timeout=3600)
         except (serial.SerialException, OSError):
             pass
+        store.set_device_state(device_id, "reconnecting", f"{cfg['port']} lost")
         await asyncio.sleep(retry_s)
