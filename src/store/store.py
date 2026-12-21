@@ -171,3 +171,26 @@ class Store:
             ids)
         self.db.commit()
         return cur.rowcount
+
+    def match_patient(self, result_ids: list[int], patient_id: str, name: str = "",
+                      birth_date: str = "", sex: str = "") -> int:
+        """Manually assign a patient to unmatched results (status 'hold').
+        Sets patient_id and patient_matched=1, adds a patient row per source message (the UI joins on it),
+        and releases the hold: 'pending' normally, or 'review' when the device holds flagged results and the
+        result has flags. Returns the number of released results. Rows not in 'hold' are left untouched."""
+        if not patient_id.strip() or not result_ids:
+            return 0
+        marks = ",".join("?" * len(result_ids))
+        rows = self.db.execute(
+            f"SELECT r.id, r.message_id, r.flags, COALESCE(d.hold_flagged,0) FROM result r "
+            f"LEFT JOIN device d ON d.device_id=r.device_id "
+            f"WHERE r.upload_status='hold' AND r.result_type='patient' AND r.id IN ({marks})", result_ids).fetchall()
+        for mid in {r[1] for r in rows}:
+            self.db.execute("INSERT INTO patient(message_id,patient_id,name,birth_date,sex) VALUES(?,?,?,?,?)",
+                            (mid, patient_id, name, birth_date, sex))
+        for rid, _, flags, hold_flagged in rows:
+            status = "review" if (hold_flagged and flags) else "pending"
+            self.db.execute("UPDATE result SET patient_id=?, patient_matched=1, upload_status=? WHERE id=?",
+                            (patient_id, status, rid))
+        self.db.commit()
+        return len(rows)
