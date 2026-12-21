@@ -2,7 +2,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from ..models import ParsedMessage
+from ..models import ParsedMessage, Result
 
 
 class Store:
@@ -19,7 +19,7 @@ class Store:
             name TEXT, birth_date TEXT, sex TEXT);
         CREATE TABLE IF NOT EXISTS result(id INTEGER PRIMARY KEY, message_id INTEGER, device_id TEXT,
             patient_id TEXT, specimen_id TEXT, test_code TEXT, value TEXT, unit TEXT, reference_range TEXT,
-            flag TEXT, result_at TEXT, upload_status TEXT DEFAULT 'pending',
+            flag TEXT, result_at TEXT, upload_status TEXT DEFAULT 'pending', attempts INTEGER DEFAULT 0,
             UNIQUE(device_id, specimen_id, test_code, result_at));
         """)
 
@@ -53,3 +53,17 @@ class Store:
             new += cur.rowcount
         self.db.commit()
         return new
+
+    def pending_results(self, ids: list[int] | None = None, max_attempts: int = 5) -> list[tuple[int, Result]]:
+        q = ("SELECT id,specimen_id,test_code,value,unit,reference_range,flag,result_at "
+             "FROM result WHERE upload_status IN ('pending','failed') AND attempts < ?")
+        args: list = [max_attempts]
+        if ids is not None:
+            q += f" AND id IN ({','.join('?' * len(ids))})"
+            args += ids
+        return [(r[0], Result(*r[1:])) for r in self.db.execute(q + " ORDER BY id", args)]
+
+    def mark_upload(self, result_id: int, ok: bool) -> None:
+        self.db.execute("UPDATE result SET upload_status=?, attempts=attempts+1 WHERE id=?",
+                        ("sent" if ok else "failed", result_id))
+        self.db.commit()
