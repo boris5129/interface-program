@@ -105,5 +105,5 @@ def test_biochem_statuses_approve_and_mapping(tmp_path):
     assert {r.result_type for r in win.results_tab._visible()} == {"patient"}
     win.results_tab.type_filter.setCurrentText("QC")
     assert [r.result_type for r in win.results_tab._visible()] == ["qc"]
-    assert win.tabs.count() == 3
+    assert win.tabs.count() == 5  # 결과, 장비, 매핑, 사용자, 이력
     assert MainWindow(authenticate("tech", "tech1234"), src).tabs.count() == 2

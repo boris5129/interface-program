@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
 
+from .auth import UserStore, memory_store
+
 SEND_PENDING, SEND_SENT, SEND_FAILED = "전송 대기", "전송 완료", "전송 실패"
 SEND_REVIEW, SEND_HOLD, SEND_EXCLUDED = "확인 대기", "매칭 대기", "전송 제외"  # 경고 플래그 / 환자 미매칭 / QC
 TYPE_KO = {"patient": "환자", "qc": "QC", "calibration": "보정"}
@@ -33,6 +35,8 @@ class ResultRow:
     hospital_code: str = ""
     lot_no: str = ""
     qc_level: str = ""
+    approved_by: str = ""  # 경고 결과를 승인한 검사자 아이디
+    sent_by: str = ""  # 전송한 검사자 아이디 (자동 전송은 '자동')
 
 
 @dataclass
@@ -56,9 +60,11 @@ class DeviceStatus:
 
 
 class DataSource(Protocol):
+    users: "UserStore"  # 계정/작업 이력 저장소
+    actor: str  # 현재 로그인한 아이디. 승인/전송 기록에 남는다
     def results(self) -> list[ResultRow]: ...
     def devices(self) -> list[DeviceStatus]: ...
-    def send(self, ids: list[int]) -> None: ...
+    def send(self, ids: list[int], by: str | None = None) -> None: ...
     def set_auto_send(self, device_id: str, auto: bool) -> None: ...
     def approve(self, ids: list[int]) -> int: ...  # 경고 플래그 결과를 검사자가 확인(승인)
     def match_patient(self, ids: list[int], patient_id: str, name: str) -> int: ...  # 매칭 대기 결과에 환자 지정
@@ -74,6 +80,7 @@ class FakeDataSource:
     NAMES = ["홍길동", "김민수", "이영희", "박지훈", "최서연", "정우성"]
 
     def __init__(self, n: int = 60, seed: int = 1):
+        self.users, self.actor = memory_store(), ""
         rnd = random.Random(seed)
         now = datetime.now().replace(second=0, microsecond=0)
         self._rows: list[ResultRow] = []
@@ -94,10 +101,10 @@ class FakeDataSource:
     def results(self): return list(self._rows)
     def devices(self): return list(self._devs)
 
-    def send(self, ids):
+    def send(self, ids, by: str | None = None):
         for r in self._rows:
             if r.id in ids:
-                r.send_status = SEND_SENT
+                r.send_status, r.sent_by = SEND_SENT, by or self.actor
 
     def set_auto_send(self, device_id, auto):
         for d in self._devs:
@@ -108,7 +115,7 @@ class FakeDataSource:
         n = 0
         for r in self._rows:
             if r.id in ids and r.send_status == SEND_REVIEW:
-                r.send_status, n = SEND_PENDING, n + 1
+                r.send_status, r.approved_by, n = SEND_PENDING, self.actor, n + 1
         return n
 
     def match_patient(self, ids, patient_id, name):
@@ -131,4 +138,4 @@ class FakeDataSource:
     def tick(self):
         """자동 장비의 전송 대기 건을 EMR로 보낸 것으로 처리 (실제 Uplink 연결 전 가짜 동작)."""
         auto = {d.device_id for d in self._devs if d.auto_send}
-        self.send([r.id for r in self._rows if r.send_status == SEND_PENDING and r.device_id in auto])
+        self.send([r.id for r in self._rows if r.send_status == SEND_PENDING and r.device_id in auto], by="자동")
