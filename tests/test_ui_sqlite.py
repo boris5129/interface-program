@@ -55,3 +55,12 @@ def test_auto_and_manual(tmp_path):
     src.set_auto_send("sim01", True)
     src.tick()
     assert {r.send_status for r in src.results()} == {"전송 완료"}
+
+
+def test_device_state_from_device_status(tmp_path):
+    st = _store(tmp_path)
+    src = SqliteSource(st, _cfg(tmp_path))
+    for state, detail, want in [("connected", "", "연결됨"), ("reconnecting", "COM3", "재연결 중"),
+                                ("disconnected", "listening", "대기"), ("disconnected", "closed", "끊김")]:
+        st.set_device_state("sim01", state, detail)
+        assert src.devices()[0].state == want

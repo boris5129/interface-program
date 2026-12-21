@@ -23,6 +23,15 @@ def _dt(s: str | None) -> datetime:
     return datetime.min
 
 
+def _state_ko(state: str, detail: str | None) -> str:
+    if state == "connected":
+        return "연결됨"
+    if state == "reconnecting":
+        return "재연결 중"
+    # disconnected: TCP 서버가 접속을 기다리는 중이면 정상 대기, 그 외는 끊김
+    return "대기" if (detail or "") == "listening" else "끊김"
+
+
 class SqliteSource:
     def __init__(self, store: Store, config_path: str | Path = "config/devices.yaml", uplink: Uplink | None = None):
         self.store = store
@@ -55,8 +64,14 @@ class SqliteSource:
             port = t.get("port") if t.get("type") == "serial" else f"TCP :{t.get('port', '')}"
             row = self.store.db.execute("SELECT MAX(received_at) FROM message WHERE device_id=?", (d["id"],)).fetchone()
             last = datetime.fromisoformat(row[0]) if row and row[0] else None
-            # TODO: receiver가 실제 연결 상태를 노출하면 교체. 지금은 수신 이력이 있으면 "연결됨"으로 가정하지 않고 "대기"
-            out.append(DeviceStatus(d["id"], d.get("name", d["id"]), str(port), "대기", last,
+            st = self.store.db.execute(
+                "SELECT state, detail, last_message_at FROM device_status WHERE device_id=?", (d["id"],)).fetchone()
+            state = "대기"  # receiver가 아직 상태를 기록하지 않은 장비
+            if st:
+                state = _state_ko(st[0], st[1])
+                if st[2]:
+                    last = datetime.fromisoformat(st[2])
+            out.append(DeviceStatus(d["id"], d.get("name", d["id"]), str(port), state, last,
                                     self._auto.get(d["id"], d.get("uplink_mode", "auto") == "auto")))
         return out
 

@@ -7,7 +7,7 @@ from .auth import User
 from .data import SEND_FAILED, SEND_PENDING, DataSource, ResultRow
 from .export import HEADERS, export_results
 
-STATE_COLOR = {"연결됨": "#27ae60", "끊김": "#c0392b", "대기": "#7f8c8d"}
+STATE_COLOR = {"연결됨": "#27ae60", "끊김": "#c0392b", "대기": "#7f8c8d", "재연결 중": "#e67e22"}
 
 
 class ResultsProxy(QSortFilterProxyModel):
