@@ -433,3 +433,14 @@ def astm_checksum(frame_body: bytes) -> str:
 
 # 예: b"1H|\\^&|||Analyzer\r\x03" -> 두 자리 16진수 문자열
 ```
+
+---
+
+## 12. 새 장비 추가 절차 (개발)
+
+1. 인터페이스 매뉴얼을 받으면 기획 스레드에서 2장 표를 채운다.
+2. 장비 PC에서 `python -m src.monitor serial COM3 9600` 으로 원본을 덤프해 설정이 맞는지 확인한다.
+3. 필요하면 `src/parser/<장비명>.py` 를 만들고 `@register("<장비명>")` 로 등록한다. 표준 ASTM이면 `astm_generic` 으로 충분하다.
+4. `config/devices.yaml` 에 장비를 추가한다 (`transport`, `parser`, `direction`).
+5. 캡처한 샘플을 `tests/samples/` 에 넣고 파서 테스트를 추가한다.
+6. 병원 EMR 연동(Uplink 구현)은 마지막 단계에서 한다.
