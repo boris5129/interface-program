@@ -223,3 +223,24 @@ def test_convert_passthrough_and_backfill(tmp_path):
     s.save_parsed(s.save_raw("c", b"1"), "c", parse_astm(FLAG_SAMPLE))
     assert s.set_hospital_code("c", "GLU", "L3010", 2.0, "u") == 1
     assert s.db.execute("SELECT converted_value, converted_unit FROM result").fetchone() == ("11", "u")
+
+
+def test_match_patient_releases_hold(tmp_path):
+    from src.uplink import Dispatcher
+    s = Store(tmp_path, tmp_path / "t.db")
+    s.register_device("c", "chem", "chemistry", hold_flagged=True)
+    s.save_parsed(s.save_raw("c", b"1"), "c", parse_astm(NOPID_SAMPLE))
+    s.save_parsed(s.save_raw("c", b"2"), "c", parse_astm(FLAG_SAMPLE))  # matched already
+    ids = [r[0] for r in s.db.execute("SELECT id FROM result WHERE upload_status='hold'")]
+    assert len(ids) == 1
+    assert s.match_patient(ids, "") == 0
+    assert s.match_patient(ids, "P777", "Lee") == 1
+    assert s.match_patient(ids, "P888") == 0  # no longer on hold
+    row = s.db.execute("SELECT patient_id, patient_matched, upload_status FROM result WHERE id=?", ids).fetchone()
+    assert row == ("P777", 1, "pending")
+    assert s.db.execute("SELECT name FROM patient WHERE patient_id='P777'").fetchone()[0] == "Lee"
+    # flagged result on a hold_flagged device goes to review instead of pending
+    s.save_parsed(s.save_raw("c", b"3"), "c", parse_astm(["H|\\^&", "O|1|S7||^^^GLU", "R|1|^^^GLU|5|u|1-9|N|DIL", "L|1|N"]))
+    rid = s.db.execute("SELECT id FROM result WHERE specimen_id='S7'").fetchone()[0]
+    assert s.match_patient([rid], "P1") == 1
+    assert s.db.execute("SELECT upload_status FROM result WHERE id=?", (rid,)).fetchone()[0] == "review"
