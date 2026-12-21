@@ -88,3 +88,39 @@ def test_main_starts_from_config(tmp_path):
         hs[0].close()
         return len(hs)
     assert asyncio.run(run()) == 1
+
+
+def test_serial_receive_with_fake_port(tmp_path, monkeypatch):
+    """Fake pyserial port: feeds ENQ+frames+EOT, records our replies, then raises like an unplugged USB."""
+    import serial
+    from src.receiver import run_serial
+    from src.protocol.astm import build_frames, ENQ, EOT
+    sent = [ENQ] + build_frames(SAMPLE) + [EOT]
+    opens = []
+
+    class FakePort:
+        def __init__(self, *a, **k):
+            opens.append(a)
+            self.q, self.written = list(sent) if len(opens) == 1 else [], bytearray()
+
+        def read(self, n):
+            if self.q:
+                return self.q.pop(0)
+            if len(opens) == 1:
+                raise serial.SerialException("device removed")
+            return b""
+
+        def write(self, d): self.written += d
+        def close(self): pass
+
+    monkeypatch.setattr(serial, "Serial", FakePort)
+
+    async def run():
+        store = Store(tmp_path, tmp_path / "t.db")
+        task = asyncio.create_task(run_serial({"port": "COMX"}, "ser01", store, "astm_generic", retry_s=0.05))
+        await asyncio.sleep(0.5)
+        task.cancel()
+        return store
+    store = asyncio.run(run())
+    assert len(opens) >= 2  # reopened after the 'unplug'
+    assert store.db.execute("SELECT COUNT(*) FROM result").fetchone()[0] == 2
