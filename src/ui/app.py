@@ -19,12 +19,16 @@ def make_source(argv: list[str]):
 
 def main() -> int:
     app = QApplication(sys.argv)
-    dlg = LoginDialog()
-    if not dlg.exec():
-        return 0
-    win = MainWindow(dlg.user, make_source(sys.argv))
-    win.show()
-    return app.exec()
+    src = make_source(sys.argv)
+    while True:  # 로그아웃하면 로그인 창으로 돌아온다
+        dlg = LoginDialog(src.users)
+        if not dlg.exec():
+            return 0
+        win = MainWindow(dlg.user, src)
+        win.show()
+        app.exec()
+        if not win.logout_requested:
+            return 0
 
 
 if __name__ == "__main__":

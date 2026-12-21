@@ -8,6 +8,7 @@ import yaml
 
 from ..store.store import Store
 from ..uplink import Dispatcher, NullUplink, Uplink
+from .auth import UserStore
 from .data import (SEND_EXCLUDED, SEND_FAILED, SEND_HOLD, SEND_PENDING, SEND_REVIEW, SEND_SENT, CodeMap,
                    DeviceStatus, ResultRow)
 
@@ -40,6 +41,9 @@ class SqliteSource:
         self.config_path = Path(config_path)
         self.uplink = uplink or NullUplink()
         self.dispatcher = Dispatcher(store, self.uplink)
+        self.users = UserStore(store.db)
+        self.actor = ""
+        store.db.execute("CREATE TABLE IF NOT EXISTS result_actor(result_id INTEGER PRIMARY KEY, approved_by TEXT, sent_by TEXT)")
         self._auto: dict[str, bool] = {}  # device_id -> 자동 전송 여부 (기본 자동)
 
     # --- 조회 ---
@@ -48,14 +52,15 @@ class SqliteSource:
                       COALESCE((SELECT p.name FROM patient p WHERE p.message_id=r.message_id
                                 AND p.patient_id=r.patient_id LIMIT 1), ''),
                       r.test_code, r.value, r.unit, r.reference_range, r.flag, r.result_at, r.upload_status,
-                      r.result_type, r.flags, r.converted_value, r.converted_unit, r.hospital_code, r.lot_no, r.qc_level
-               FROM result r ORDER BY r.id DESC"""
+                      r.result_type, r.flags, r.converted_value, r.converted_unit, r.hospital_code, r.lot_no, r.qc_level,
+                      COALESCE(a.approved_by,''), COALESCE(a.sent_by,'')
+               FROM result r LEFT JOIN result_actor a ON a.result_id=r.id ORDER BY r.id DESC"""
         return [ResultRow(id=x[0], device_id=x[1], specimen_id=x[2], patient_id=x[3], patient_name=x[4],
                           test_code=x[5], value=x[6] or "", unit=x[7] or "", reference_range=x[8] or "",
                           flag=x[9] or "N", result_at=_dt(x[10]), send_status=STATUS_KO.get(x[11], x[11]),
                           result_type=x[12] or "patient", flags=x[13] or "", converted_value=x[14] or "",
                           converted_unit=x[15] or "", hospital_code=x[16] or "", lot_no=x[17] or "",
-                          qc_level=x[18] or "")
+                          qc_level=x[18] or "", approved_by=x[19], sent_by=x[20])
                 for x in self.store.db.execute(q)]
 
     def _device_cfgs(self) -> list[dict]:
@@ -81,8 +86,20 @@ class SqliteSource:
                                     self._auto.get(d["id"], d.get("uplink_mode", "auto") == "auto")))
         return out
 
+    def _mark(self, col: str, ids: list[int], who: str) -> None:
+        for i in ids:
+            self.store.db.execute(f"INSERT INTO result_actor(result_id,{col}) VALUES(?,?) "
+                                  f"ON CONFLICT(result_id) DO UPDATE SET {col}=excluded.{col}", (i, who))
+        self.store.db.commit()
+
     def approve(self, ids: list[int]) -> int:
-        return self.store.approve_results(ids) if ids else 0
+        if not ids:
+            return 0
+        review = [r[0] for r in self.store.db.execute(
+            f"SELECT id FROM result WHERE upload_status='review' AND id IN ({','.join('?' * len(ids))})", ids)]
+        n = self.store.approve_results(ids)
+        self._mark("approved_by", review, self.actor)
+        return n
 
     def match_patient(self, ids: list[int], patient_id: str, name: str) -> int:
         return self.store.match_patient(ids, patient_id, name) if ids else 0
@@ -98,14 +115,22 @@ class SqliteSource:
     def set_auto_send(self, device_id: str, auto: bool) -> None:
         self._auto[device_id] = auto
 
-    def send(self, ids: list[int]) -> None:
+    def send(self, ids: list[int], by: str | None = None) -> None:
         """수동 전송/재전송. 재시도 한도를 넘긴 실패 건도 운영자 요청이면 다시 시도한다."""
         if not ids or isinstance(self.uplink, NullUplink):
             return  # EMR 연동 전: 결과는 '전송 대기'로 남긴다
         self.store.db.executemany("UPDATE result SET attempts=0 WHERE id=? AND upload_status='failed'",
                                   [(i,) for i in ids])
         self.store.db.commit()
+        self._run(ids, by or self.actor)
+
+    def _run(self, ids: list[int], who: str) -> None:
+        before = {r[0] for r in self.store.db.execute(
+            f"SELECT id FROM result WHERE upload_status='sent' AND id IN ({','.join('?' * len(ids))})", ids)}
         self.dispatcher.run_once(ids)
+        sent = [r[0] for r in self.store.db.execute(
+            f"SELECT id FROM result WHERE upload_status='sent' AND id IN ({','.join('?' * len(ids))})", ids)]
+        self._mark("sent_by", [i for i in sent if i not in before], who)
 
     def tick(self) -> None:
         if isinstance(self.uplink, NullUplink):
@@ -117,4 +142,4 @@ class SqliteSource:
         ids = [r[0] for r in self.store.db.execute(
             f"SELECT id FROM result WHERE upload_status='pending' AND device_id IN ({marks})", auto)]
         if ids:
-            self.dispatcher.run_once(ids)
+            self._run(ids, "자동")
