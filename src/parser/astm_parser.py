@@ -1,7 +1,9 @@
 from __future__ import annotations
 from ..models import Order, ParsedMessage, Patient, Result
+from .registry import register
 
 
+@register("astm_generic")
 def parse_astm(records: list[str]) -> ParsedMessage:
     """Parse E1394 records. Delimiters are read from the H record, not hardcoded."""
     if not records or not records[0].startswith("H") or len(records[0]) < 5:

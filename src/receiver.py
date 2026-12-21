@@ -2,12 +2,14 @@
 from __future__ import annotations
 import asyncio
 from .protocol.astm import AstmReceiver, split_records
-from .parser.astm_parser import parse_astm
 from .store.store import Store
+from .parser import astm_parser  # noqa: F401  (registers parsers)
+from .parser.registry import get_parser
 
 
 async def handle_astm_connection(reader: asyncio.StreamReader, writer: asyncio.StreamWriter,
-                                 device_id: str, store: Store, idle_timeout: float = 30.0) -> None:
+                                 device_id: str, store: Store, idle_timeout: float = 30.0,
+                                 parser: str = "astm_generic") -> None:
     rx = AstmReceiver()
     done = 0
     try:
@@ -29,7 +31,7 @@ async def handle_astm_connection(reader: asyncio.StreamReader, writer: asyncio.S
                 done += 1
                 mid = store.save_raw(device_id, raw)
                 try:
-                    store.save_parsed(mid, device_id, parse_astm(split_records(raw)))
+                    store.save_parsed(mid, device_id, get_parser(parser)(split_records(raw)))
                     store.set_status(mid, "parsed")
                 except Exception as e:  # raw is already saved; keep going
                     store.set_status(mid, "error", str(e))
@@ -37,6 +39,46 @@ async def handle_astm_connection(reader: asyncio.StreamReader, writer: asyncio.S
         writer.close()
 
 
-async def run_tcp_server(host: str, port: int, device_id: str, store: Store) -> asyncio.Server:
+async def run_tcp_server(host: str, port: int, device_id: str, store: Store,
+                         parser: str = "astm_generic") -> asyncio.Server:
     return await asyncio.start_server(
-        lambda r, w: handle_astm_connection(r, w, device_id, store), host, port)
+        lambda r, w: handle_astm_connection(r, w, device_id, store, parser=parser), host, port)
+
+
+class _SerialRW:
+    """Adapts pyserial to the reader/writer shape used by handle_astm_connection."""
+    def __init__(self, ser):
+        self.ser, self.loop = ser, asyncio.get_running_loop()
+
+    async def read(self, n: int) -> bytes:
+        while True:  # pyserial returns b"" on timeout; b"" must only mean 'closed' for the handler
+            data = await self.loop.run_in_executor(None, lambda: self.ser.read(n))
+            if data:
+                return data
+
+    def write(self, data: bytes) -> None:
+        self.ser.write(data)
+
+    async def drain(self) -> None:
+        pass
+
+    def close(self) -> None:
+        self.ser.close()
+
+
+async def run_serial(cfg: dict, device_id: str, store: Store, parser: str, retry_s: float = 5.0) -> None:
+    """Open the port, receive until it disappears, then retry every retry_s seconds."""
+    import serial
+    while True:
+        try:
+            ser = serial.Serial(cfg["port"], cfg.get("baudrate", 9600), bytesize=cfg.get("bytesize", 8),
+                                parity=cfg.get("parity", "N"), stopbits=cfg.get("stopbits", 1), timeout=1)
+        except (serial.SerialException, OSError):
+            await asyncio.sleep(retry_s)
+            continue
+        rw = _SerialRW(ser)
+        try:
+            await handle_astm_connection(rw, rw, device_id, store, parser=parser, idle_timeout=3600)
+        except (serial.SerialException, OSError):
+            pass
+        await asyncio.sleep(retry_s)

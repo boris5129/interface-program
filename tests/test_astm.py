@@ -64,3 +64,27 @@ def test_tcp_end_to_end_with_dedup_and_nak(tmp_path):
     assert store.db.execute("SELECT COUNT(*) FROM message WHERE status='parsed'").fetchone()[0] == 2
     assert store.db.execute("SELECT COUNT(*) FROM result").fetchone()[0] == 2  # dedup
     assert list(tmp_path.glob("sim01_*.log"))
+
+
+def test_unknown_parser_and_registry():
+    from src.parser.registry import get_parser, register
+    import pytest
+    with pytest.raises(KeyError):
+        get_parser("nope")
+
+    @register("t_dev")
+    def p(records):
+        return parse_astm(records)
+    assert get_parser("t_dev") is p
+
+
+def test_main_starts_from_config(tmp_path):
+    from src.main import start
+    cfg = tmp_path / "d.yaml"
+    cfg.write_text("devices:\n  - id: a\n    transport: {type: tcp_server, host: 127.0.0.1, port: 0}\n    parser: astm_generic\n")
+
+    async def run():
+        hs = await start(str(cfg), Store(tmp_path, tmp_path / "t.db"))
+        hs[0].close()
+        return len(hs)
+    assert asyncio.run(run()) == 1
